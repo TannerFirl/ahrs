@@ -367,12 +367,27 @@ Footnotes
 
 """
 
+from math import sqrt
 import numpy as np
 from ..common.quaternion import Quaternion
 from ..common.orientation import acc2q
 from ..common.orientation import ecompass
 from ..utils.core import _assert_numerical_iterable
 from ..utils.core import _assert_numerical_positive_variable
+
+
+def _fast_norm(x) -> float:
+    """
+    Euclidean norm of a small real-valued vector.
+
+    Equivalent to ``numpy.linalg.norm(x)`` for 1-D real arrays, but avoids the
+    generic dispatch overhead (dtype/complex checks, ``ravel``, argument
+    parsing) that dominates ``numpy.linalg.norm`` when it is called millions
+    of times on tiny (3- or 4-element) vectors, as happens once per sample in
+    :meth:`Madgwick.updateIMU` and :meth:`Madgwick.updateMARG`.
+    """
+    x = np.asarray(x, dtype=float)
+    return sqrt(x.dot(x))
 
 class Madgwick:
     """
@@ -615,28 +630,28 @@ class Madgwick:
         _assert_numerical_iterable(acc, 'Tri-axial accelerometer sample')
         q = Quaternion(q)
         dt = self.Dt if dt is None else dt
-        if np.linalg.norm(gyr) == 0:
+        if _fast_norm(gyr) == 0:
             return q.to_array()
         qDot = 0.5 * q.product([0, *gyr])                           # (eq. 12)
-        a_norm = np.linalg.norm(acc)
+        a_norm = _fast_norm(acc)
         if a_norm > 0:
             a = acc/a_norm
-            qw, qx, qy, qz = q/np.linalg.norm(q)
+            qw, qx, qy, qz = q/_fast_norm(q)
             # Objective function (eq. 25)
             f = np.array([2.0*(qx*qz - qw*qy)   - a[0],
                           2.0*(qw*qx + qy*qz)   - a[1],
                           2.0*(0.5-qx**2-qy**2) - a[2]])
-            if np.linalg.norm(f) > 0:
+            if _fast_norm(f) > 0:
                 # Jacobian (eq. 26)
                 J = np.array([[-2.0*qy,  2.0*qz, -2.0*qw, 2.0*qx],
                               [ 2.0*qx,  2.0*qw,  2.0*qz, 2.0*qy],
                               [ 0.0,    -4.0*qx, -4.0*qy, 0.0   ]])
                 # Objective Function Gradient
                 gradient = J.T@f                                    # (eq. 34)
-                gradient /= np.linalg.norm(gradient)
+                gradient /= _fast_norm(gradient)
                 qDot -= self.gain*gradient                          # (eq. 33)
         q_new = q + qDot*dt                                         # (eq. 13)
-        q_new /= np.linalg.norm(q_new)
+        q_new /= _fast_norm(q_new)
         return q_new
 
     def updateMARG(self, q: np.ndarray, gyr: np.ndarray, acc: np.ndarray, mag: np.ndarray, dt: float = None) -> np.ndarray:
@@ -691,21 +706,22 @@ class Madgwick:
         _assert_numerical_iterable(mag, 'Tri-axial magnetometer sample')
         q = Quaternion(q)
         dt = self.Dt if dt is None else dt
-        if np.linalg.norm(gyr) == 0:
+        if _fast_norm(gyr) == 0:
             return q.to_array()
-        if np.linalg.norm(mag) == 0:
+        mag_norm = _fast_norm(mag)
+        if mag_norm == 0:
             return self.updateIMU(q, gyr, acc)
         qDot = 0.5 * q.product([0, *gyr])                           # (eq. 12)
-        a_norm = np.linalg.norm(acc)
+        a_norm = _fast_norm(acc)
         if a_norm > 0:
             a = acc/a_norm
-            m = mag/np.linalg.norm(mag)
+            m = mag/mag_norm
             # Rotate normalized magnetometer measurements
             q_m = Quaternion([0, *m])
             h = q.product(q_m.product(q.conj))                      # (eq. 45)
-            bx = np.linalg.norm([h[1], h[2]])                       # (eq. 46)
+            bx = _fast_norm([h[1], h[2]])                           # (eq. 46)
             bz = h[3]
-            qw, qx, qy, qz = q/np.linalg.norm(q)
+            qw, qx, qy, qz = q/_fast_norm(q)
             # Objective function (eq. 31)
             f = np.array([2.0*(qx*qz - qw*qy)   - a[0],
                           2.0*(qw*qx + qy*qz)   - a[1],
@@ -713,7 +729,7 @@ class Madgwick:
                           2.0*bx*(0.5 - qy**2 - qz**2) + 2.0*bz*(qx*qz - qw*qy)       - m[0],
                           2.0*bx*(qx*qy - qw*qz)       + 2.0*bz*(qw*qx + qy*qz)       - m[1],
                           2.0*bx*(qw*qy + qx*qz)       + 2.0*bz*(0.5 - qx**2 - qy**2) - m[2]])
-            if np.linalg.norm(f) > 0:
+            if _fast_norm(f) > 0:
                 # Jacobian (eq. 32)
                 J = np.array([[-2.0*qy,               2.0*qz,              -2.0*qw,               2.0*qx             ],
                               [ 2.0*qx,               2.0*qw,               2.0*qz,               2.0*qy             ],
@@ -722,8 +738,8 @@ class Madgwick:
                               [-2.0*bx*qz+2.0*bz*qx,  2.0*bx*qy+2.0*bz*qw,  2.0*bx*qx+2.0*bz*qz, -2.0*bx*qw+2.0*bz*qy],
                               [ 2.0*bx*qy,            2.0*bx*qz-4.0*bz*qx,  2.0*bx*qw-4.0*bz*qy,  2.0*bx*qx          ]])
                 gradient = J.T@f                                    # (eq. 34)
-                gradient /= np.linalg.norm(gradient)
+                gradient /= _fast_norm(gradient)
                 qDot -= self.gain*gradient                          # (eq. 33)
         q_new = q + qDot*dt                                         # (eq. 13)
-        q_new /= np.linalg.norm(q_new)
+        q_new /= _fast_norm(q_new)
         return q_new
